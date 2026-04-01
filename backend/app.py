@@ -9,10 +9,9 @@ app = Flask(__name__,
             template_folder="../frontend/templates")
 
 # =========================
-# MEMORY (IMPORTANT)
+# MEMORY
 # =========================
-marked_names = {}   # name → last seen time
-
+marked_names = {}
 
 # =========================
 # LOAD DATASET
@@ -41,6 +40,10 @@ def load_dataset():
             if img is None:
                 continue
 
+            # 🔥 IMPROVEMENT
+            img = cv2.GaussianBlur(img, (5, 5), 0)
+            img = cv2.equalizeHist(img)
+
             img = cv2.resize(img, (100, 100))
 
             images.append(img)
@@ -60,7 +63,7 @@ def train_model(images, labels):
     return model
 
 
-# Load model once
+# Load model
 images, labels, label_map = load_dataset()
 model = train_model(images, labels)
 
@@ -122,27 +125,30 @@ def generate_frames():
 
         for (x, y, w, h) in faces:
             face = gray[y:y+h, x:x+w]
+
+            # 🔥 IMPROVEMENT
+            face = cv2.GaussianBlur(face, (5, 5), 0)
+            face = cv2.equalizeHist(face)
+
             face = cv2.resize(face, (100, 100))
 
             label, confidence = model.predict(face)
             name = label_map.get(label, "Unknown")
 
-            if confidence < 60:
-                display_name = name
+            if confidence < 50:
+                display_name = f"{name} ({int(confidence)})"
 
                 current_time = time.time()
 
-                # 🔥 SMART LOGIC
                 if name not in marked_names or (current_time - marked_names[name]) > 10:
                     mark_attendance(name)
                     marked_names[name] = current_time
-
             else:
                 display_name = "Unknown"
 
             cv2.rectangle(frame, (x,y), (x+w, y+h), (0,255,0), 2)
             cv2.putText(frame, display_name, (x, y-10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0,255,0), 2)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,0), 2)
 
         ret, buffer = cv2.imencode('.jpg', frame)
         frame = buffer.tobytes()
@@ -165,9 +171,6 @@ def video():
                     mimetype='multipart/x-mixed-replace; boundary=frame')
 
 
-# =========================
-# ATTENDANCE API
-# =========================
 @app.route('/attendance')
 def attendance():
     data = []
@@ -191,9 +194,6 @@ def attendance():
     return jsonify(data)
 
 
-# =========================
-# DOWNLOAD CSV
-# =========================
 @app.route('/download')
 def download():
     return send_file("../attendance/attendance.csv", as_attachment=True)
