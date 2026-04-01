@@ -3,17 +3,22 @@ import cv2
 def run_face_detection():
     cap = cv2.VideoCapture(0)
 
+    # Load face detector ONCE (not inside loop ⚡)
+    face_cascade = cv2.CascadeClassifier(
+        cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+    )
+
+    print("👁️ Face detection started... Press ENTER to exit")
+
     while True:
         ret, frame = cap.read()
 
-        if not ret:
+        # Safety check
+        if not ret or frame is None:
+            print("Camera error ❌")
             break
 
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-
-        face_cascade = cv2.CascadeClassifier(
-            cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
-        )
 
         faces = face_cascade.detectMultiScale(
             gray,
@@ -26,6 +31,7 @@ def run_face_detection():
 
         cv2.imshow("Face Detection", frame)
 
+        # Only ENTER key to exit
         if cv2.waitKey(1) == 13:
             break
 
