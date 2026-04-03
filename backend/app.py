@@ -5,8 +5,7 @@ import numpy as np
 import csv
 import time
 
-app = Flask(__name__,
-            template_folder="../frontend/templates")
+app = Flask(__name__, template_folder="../frontend/templates")
 
 # =========================
 # MEMORY
@@ -34,16 +33,13 @@ def load_dataset():
 
         for img_name in os.listdir(person_path):
             img_path = os.path.join(person_path, img_name)
-
             img = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE)
 
             if img is None:
                 continue
 
-            # 🔥 IMPROVEMENT
             img = cv2.GaussianBlur(img, (5, 5), 0)
             img = cv2.equalizeHist(img)
-
             img = cv2.resize(img, (100, 100))
 
             images.append(img)
@@ -63,19 +59,16 @@ def train_model(images, labels):
     return model
 
 
-# Load model
 images, labels, label_map = load_dataset()
 model = train_model(images, labels)
 
 camera = cv2.VideoCapture(0)
-
 
 # =========================
 # MARK ATTENDANCE
 # =========================
 def mark_attendance(name):
     file_path = "../attendance/attendance.csv"
-
     os.makedirs("../attendance", exist_ok=True)
 
     if not os.path.exists(file_path):
@@ -106,6 +99,28 @@ def mark_attendance(name):
 
 
 # =========================
+# BARCODE FUNCTION (Using OpenCV Native)
+# =========================
+barcode_detector = cv2.barcode_BarcodeDetector()
+
+def detect_barcode(frame):
+    # retval is a boolean, decoded_info contains the text, corners are the box coordinates
+    retval, decoded_info, decoded_type, corners = barcode_detector.detectAndDecode(frame)
+    
+    # If a barcode is found and successfully decoded
+    if retval and len(decoded_info) > 0 and decoded_info[0]:
+        data = decoded_info[0]
+        
+        # Calculate bounding box (x, y, w, h) from corners
+        pts = np.int32(corners[0])
+        x, y, w, h = cv2.boundingRect(pts)
+        
+        return data, (x, y, w, h)
+
+    return None, None
+
+
+# =========================
 # VIDEO STREAM
 # =========================
 def generate_frames():
@@ -120,35 +135,50 @@ def generate_frames():
         if not success:
             break
 
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = face_cascade.detectMultiScale(gray, 1.3, 5)
+        # 🔥 BARCODE FIRST
+        barcode_data, rect = detect_barcode(frame)
 
-        for (x, y, w, h) in faces:
-            face = gray[y:y+h, x:x+w]
+        if barcode_data:
+            x, y, w, h = rect
 
-            # 🔥 IMPROVEMENT
-            face = cv2.GaussianBlur(face, (5, 5), 0)
-            face = cv2.equalizeHist(face)
+            cv2.rectangle(frame, (x, y), (x+w, y+h), (255, 0, 0), 2)
+            cv2.putText(frame, f"Barcode: {barcode_data}", (x, y-10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 0, 0), 2)
 
-            face = cv2.resize(face, (100, 100))
+            current_time = time.time()
 
-            label, confidence = model.predict(face)
-            name = label_map.get(label, "Unknown")
+            if barcode_data not in marked_names or (current_time - marked_names[barcode_data]) > 10:
+                mark_attendance(barcode_data)
+                marked_names[barcode_data] = current_time
 
-            if confidence < 50:
-                display_name = f"{name} ({int(confidence)})"
+        else:
+            # 🔥 FACE RECOGNITION
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = face_cascade.detectMultiScale(gray, 1.3, 5)
 
-                current_time = time.time()
+            for (x, y, w, h) in faces:
+                face = gray[y:y+h, x:x+w]
 
-                if name not in marked_names or (current_time - marked_names[name]) > 10:
-                    mark_attendance(name)
-                    marked_names[name] = current_time
-            else:
-                display_name = "Unknown"
+                face = cv2.GaussianBlur(face, (5, 5), 0)
+                face = cv2.equalizeHist(face)
+                face = cv2.resize(face, (100, 100))
 
-            cv2.rectangle(frame, (x,y), (x+w, y+h), (0,255,0), 2)
-            cv2.putText(frame, display_name, (x, y-10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,0), 2)
+                label, confidence = model.predict(face)
+                name = label_map.get(label, "Unknown")
+
+                if confidence < 50:
+                    display_name = f"{name} ({int(confidence)})"
+                    current_time = time.time()
+
+                    if name not in marked_names or (current_time - marked_names[name]) > 10:
+                        mark_attendance(name)
+                        marked_names[name] = current_time
+                else:
+                    display_name = "Unknown"
+
+                cv2.rectangle(frame, (x, y), (x+w, y+h), (0, 255, 0), 2)
+                cv2.putText(frame, display_name, (x, y-10),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
 
         ret, buffer = cv2.imencode('.jpg', frame)
         frame = buffer.tobytes()
@@ -200,7 +230,7 @@ def download():
 
 
 # =========================
-# RUN SERVER
+# RUN
 # =========================
 if __name__ == "__main__":
     app.run(debug=True)
