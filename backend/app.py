@@ -5,12 +5,15 @@ import numpy as np
 import csv
 import time
 
-app = Flask(__name__, template_folder="../frontend/templates")
+app = Flask(__name__,
+            template_folder="../frontend/templates",
+            static_folder="../frontend/static")
 
 # =========================
 # MEMORY
 # =========================
 marked_names = {}
+streaming_active = True   # Controls whether the camera feed is running
 
 # =========================
 # LOAD DATASET
@@ -104,18 +107,26 @@ def mark_attendance(name):
 barcode_detector = cv2.barcode_BarcodeDetector()
 
 def detect_barcode(frame):
-    # retval is a boolean, decoded_info contains the text, corners are the box coordinates
-    retval, decoded_info, decoded_type, corners = barcode_detector.detectAndDecode(frame)
-    
-    # If a barcode is found and successfully decoded
-    if retval and len(decoded_info) > 0 and decoded_info[0]:
-        data = decoded_info[0]
-        
-        # Calculate bounding box (x, y, w, h) from corners
-        pts = np.int32(corners[0])
-        x, y, w, h = cv2.boundingRect(pts)
-        
-        return data, (x, y, w, h)
+    # Handle different OpenCV versions: some return 3 values, some return 4
+    try:
+        result = barcode_detector.detectAndDecode(frame)
+        if len(result) == 4:
+            retval, decoded_info, decoded_type, corners = result
+        else:
+            retval, decoded_info, corners = result
+
+        # If a barcode is found and successfully decoded
+        if retval and len(decoded_info) > 0 and decoded_info[0]:
+            data = decoded_info[0]
+
+            # Calculate bounding box (x, y, w, h) from corners
+            pts = np.int32(corners[0])
+            x, y, w, h = cv2.boundingRect(pts)
+
+            return data, (x, y, w, h)
+
+    except Exception:
+        pass
 
     return None, None
 
@@ -123,14 +134,39 @@ def detect_barcode(frame):
 # =========================
 # VIDEO STREAM
 # =========================
+# Paused placeholder frame (dark screen with text)
+def _paused_frame():
+    img = np.zeros((360, 640, 3), dtype=np.uint8)
+    img[:] = (15, 23, 42)  # dark-navy background
+    cv2.putText(img, "Camera Paused", (195, 170),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.0, (100, 116, 139), 2)
+    cv2.putText(img, "Press Start to resume", (170, 210),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (71, 85, 105), 1)
+    ret, buf = cv2.imencode('.jpg', img)
+    return buf.tobytes()
+
+
 def generate_frames():
     face_cascade = cv2.CascadeClassifier(
         cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
     )
 
-    global marked_names
+    global marked_names, streaming_active
 
     while True:
+        # ── PAUSED ──────────────────────────────────────────────
+        if not streaming_active:
+            frame_bytes = _paused_frame()
+            yield (b'--frame\r\n'
+                   b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
+            time.sleep(0.2)   # low CPU while paused
+            continue
+
+        # ── ACTIVE ──────────────────────────────────────────────
+        if not camera.isOpened():
+            time.sleep(0.1)
+            continue
+
         success, frame = camera.read()
         if not success:
             break
@@ -224,6 +260,38 @@ def attendance():
     return jsonify(data)
 
 
+@app.route('/students')
+def students():
+    import json as _json
+    students_file = os.path.join(os.path.dirname(__file__), 'students_data.json')
+    if not os.path.exists(students_file):
+        return jsonify([])
+    with open(students_file, 'r', encoding='utf-8-sig') as f:
+        return jsonify(_json.load(f))
+
+
+@app.route('/start', methods=['POST'])
+def start_camera():
+    global streaming_active, camera
+    if not camera.isOpened():
+        camera.open(0)          # physically power the camera back on
+    streaming_active = True
+    return jsonify({"status": "started"})
+
+
+@app.route('/stop', methods=['POST'])
+def stop_camera():
+    global streaming_active, camera
+    streaming_active = False
+    camera.release()            # physically release hardware → camera light off
+    return jsonify({"status": "stopped"})
+
+
+@app.route('/camera_status')
+def camera_status():
+    return jsonify({"active": streaming_active})
+
+
 @app.route('/download')
 def download():
     return send_file("../attendance/attendance.csv", as_attachment=True)
@@ -233,4 +301,4 @@ def download():
 # RUN
 # =========================
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=False)
